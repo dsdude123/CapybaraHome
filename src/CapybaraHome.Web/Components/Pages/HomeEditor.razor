@@ -2,6 +2,7 @@
 @page "/homes/{Id:int}/edit"
 @using CapybaraHome.Domain.Homes
 @inject PropertyService Properties
+@inject HomeSearchService Search
 @inject NavigationManager Navigation
 
 <PageTitle>@Title</PageTitle>
@@ -153,6 +154,7 @@
 
         if (property is null)
         {
+            utilities = Rows(await Search.ListDefaultUtilitiesAsync());
             return;
         }
 
@@ -167,9 +169,7 @@
         deposit = Typed(property.Deposit);
         squareFeet = property.SquareFeet?.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
-        utilities = property.Utilities
-            .Select(u => new UtilityRow(u.Kind, u.Label, Typed(u.MonthlyCost)))
-            .ToList();
+        utilities = Rows(property.Utilities);
 
         amenities = property.Amenities.Select(a => new TextRow(a.Name)).ToList();
         pros = property.Pros.Select(p => new TextRow(p.Text)).ToList();
@@ -199,10 +199,7 @@
 
         error = null;
 
-        var utilityLines = utilities
-            .Where(row => PropertyRows.Money(row.MonthlyCost) is not null || !string.IsNullOrWhiteSpace(row.Label))
-            .Select(row => new PropertyUtilityInput(row.Kind, PropertyRows.Money(row.MonthlyCost) ?? 0m, row.Label))
-            .ToList();
+        var utilityLines = PropertyRows.UtilityLines(utilities);
 
         var amenityNames = Written(amenities);
 
@@ -320,6 +317,9 @@
         int.TryParse(posted, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var size) && size > 0
             ? size
             : null;
+
+    private static List<UtilityRow> Rows(IEnumerable<PropertyUtilityView> lines) =>
+        lines.Select(u => new UtilityRow(u.Kind, u.Label, Typed(u.MonthlyCost))).ToList();
 
     private static string? Typed(decimal? value) =>
         value?.ToString(System.Globalization.CultureInfo.InvariantCulture);

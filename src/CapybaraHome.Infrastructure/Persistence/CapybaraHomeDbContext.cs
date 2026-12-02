@@ -59,6 +59,9 @@ public class CapybaraHomeDbContext(DbContextOptions<CapybaraHomeDbContext> optio
     /// <summary>Lines of the properties' utility breakdowns.</summary>
     public DbSet<PropertyUtility> PropertyUtilities => Set<PropertyUtility>();
 
+    /// <summary>The utility lines a new property starts with.</summary>
+    public DbSet<DefaultUtility> DefaultUtilities => Set<DefaultUtility>();
+
     /// <summary>What the properties offer.</summary>
     public DbSet<PropertyAmenity> PropertyAmenities => Set<PropertyAmenity>();
 

@@ -411,6 +411,29 @@
 </section>
 
 <section class="card stack">
+    <h2 class="card-title">Default utilities</h2>
+    <p class="muted">
+        A new property starts with these utilities, from this page or from the connector, and they
+        can be changed on the property afterwards. Changing them here leaves the properties already
+        added alone. They are the same in every scenario.
+    </p>
+
+    <form method="post" @formname="default-utilities" @onsubmit="SaveDefaultUtilitiesAsync" class="stack">
+        <AntiforgeryToken />
+        <button type="submit" name="action" value="save" hidden></button>
+        <UtilityRows Rows="defaultUtilities" />
+        <div class="row">
+            <button class="btn btn-primary btn-small" type="submit" name="action" value="save">Save the default utilities</button>
+        </div>
+    </form>
+
+    @if (defaultUtilitiesSaved is not null)
+    {
+        <p class="notice">@defaultUtilitiesSaved</p>
+    }
+</section>
+
+<section class="card stack">
     <h2 class="card-title">Cars</h2>
     <p class="muted">
         What you drive, and what it costs to fuel. Each property's page then shows what its week of
@@ -558,6 +581,8 @@
     private IReadOnlyList<SearchPriorityView> priorities = [];
     private IReadOnlyList<VehicleView> vehicles = [];
     private IReadOnlyList<TollRoadView> tollRoads = [];
+    private List<UtilityRow> defaultUtilities = [];
+    private string? defaultUtilitiesSaved;
     private string? fees;
     private string? deposit;
     private string? drive;
@@ -610,6 +635,9 @@
         priorities = await Search.ListPrioritiesAsync();
         vehicles = await Search.ListVehiclesAsync();
         tollRoads = await Search.ListTollRoadsAsync();
+        defaultUtilities = (await Search.ListDefaultUtilitiesAsync())
+            .Select(u => new UtilityRow(u.Kind, u.Label, Typed(u.MonthlyCost)))
+            .ToList();
 
         fees = Typed(settings.MonthlyFeePointsPerDollar);
         deposit = Typed(settings.DepositPointsPerDollar);
@@ -625,6 +653,38 @@
         tourModel = tour.Model;
         tourTranscription = tour.TranscriptionModel;
         tourTimeout = tour.TimeoutSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private async Task SaveDefaultUtilitiesAsync()
+    {
+        if (HttpContext is null)
+        {
+            return;
+        }
+
+        var form = HttpContext.Request.Form;
+        var action = form["action"].ToString();
+        defaultUtilities = PropertyRows.ReadUtilities(form);
+
+        if (PropertyRows.Added(action) is not null)
+        {
+            defaultUtilities.Add(new UtilityRow(UtilityKind.Electricity, null, null));
+            return;
+        }
+
+        if (PropertyRows.Removed(action) is { } dropped)
+        {
+            if (dropped.Index >= 0 && dropped.Index < defaultUtilities.Count)
+            {
+                defaultUtilities.RemoveAt(dropped.Index);
+            }
+
+            return;
+        }
+
+        await Search.SaveDefaultUtilitiesAsync(PropertyRows.UtilityLines(defaultUtilities));
+        await LoadAsync();
+        defaultUtilitiesSaved = "Saved the default utilities.";
     }
 
     private async Task SaveTourModelAsync()

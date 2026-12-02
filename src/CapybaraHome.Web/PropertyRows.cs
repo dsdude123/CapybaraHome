@@ -1,4 +1,5 @@
 using System.Globalization;
+using CapybaraHome.Application.Homes;
 using CapybaraHome.Domain.Homes;
 
 namespace CapybaraHome.Web;
@@ -67,6 +68,12 @@ public static class PropertyRows
                 index < costs.Count ? costs[index] : null))
             .ToList();
     }
+
+    /// <summary>Turns the typed utility rows into lines to save, dropping a row with neither a cost nor a name.</summary>
+    public static List<PropertyUtilityInput> UtilityLines(IEnumerable<UtilityRow> rows) =>
+        rows.Where(row => Money(row.MonthlyCost) is not null || !string.IsNullOrWhiteSpace(row.Label))
+            .Select(row => new PropertyUtilityInput(row.Kind, Money(row.MonthlyCost) ?? 0m, row.Label))
+            .ToList();
 
     /// <summary>Reads the lines of one text list out of a posted form.</summary>
     public static List<TextRow> ReadText(IFormCollection form, string field) =>

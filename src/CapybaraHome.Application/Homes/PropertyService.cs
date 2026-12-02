@@ -37,7 +37,10 @@ public class PropertyService(ICapybaraHomeDbContext context, TimeProvider clock)
             .FirstOrDefaultAsync(cancellationToken);
     }
 
-    /// <summary>Creates a property and returns it as saved.</summary>
+    /// <summary>
+    /// Creates a property and returns it as saved. A request that leaves the utilities out starts
+    /// with the default utilities from the settings.
+    /// </summary>
     /// <exception cref="ArgumentException">The name is blank.</exception>
     public async Task<PropertyView> CreateAsync(CreatePropertyRequest request, CancellationToken cancellationToken = default)
     {
@@ -59,7 +62,7 @@ public class PropertyService(ICapybaraHomeDbContext context, TimeProvider clock)
             Internet = Blank(request.Internet),
             ListingUrl = Listing(request.ListingUrl, nameof(request)),
             SquareFeet = Size(request.SquareFeet),
-            Utilities = Utilities(request.Utilities),
+            Utilities = Utilities(request.Utilities ?? await DefaultUtilitiesAsync(cancellationToken)),
             Amenities = Amenities(request.Amenities),
             Points = Points(request.Points),
         };
@@ -483,8 +486,14 @@ public class PropertyService(ICapybaraHomeDbContext context, TimeProvider clock)
         await context.SaveChangesAsync(cancellationToken);
     }
 
-    private static List<PropertyUtility> Utilities(IReadOnlyList<PropertyUtilityInput>? lines) =>
-        (lines ?? [])
+    private async Task<List<PropertyUtilityInput>> DefaultUtilitiesAsync(CancellationToken cancellationToken) =>
+        await context.DefaultUtilities.AsNoTracking()
+            .OrderBy(u => u.Id)
+            .Select(u => new PropertyUtilityInput(u.Kind, u.MonthlyCost, u.Label))
+            .ToListAsync(cancellationToken);
+
+    private static List<PropertyUtility> Utilities(IReadOnlyList<PropertyUtilityInput> lines) =>
+        lines
             .Select(line => new PropertyUtility
             {
                 Kind = line.Kind,

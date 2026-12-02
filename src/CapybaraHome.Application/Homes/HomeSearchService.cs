@@ -650,6 +650,35 @@ public class HomeSearchService(ICapybaraHomeDbContext context, TimeProvider cloc
         return true;
     }
 
+    /// <summary>Returns the utility lines a new property starts with, in the order they were saved.</summary>
+    public async Task<IReadOnlyList<PropertyUtilityView>> ListDefaultUtilitiesAsync(CancellationToken cancellationToken = default)
+    {
+        return await context.DefaultUtilities.AsNoTracking()
+            .OrderBy(u => u.Id)
+            .Select(u => new PropertyUtilityView(u.Id, u.Kind, u.Label, u.MonthlyCost))
+            .ToListAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Replaces the utility lines a new property starts with and returns them as saved. Properties
+    /// that already exist keep the lines they have.
+    /// </summary>
+    public async Task<IReadOnlyList<PropertyUtilityView>> SaveDefaultUtilitiesAsync(
+        IReadOnlyList<PropertyUtilityInput> lines,
+        CancellationToken cancellationToken = default)
+    {
+        context.DefaultUtilities.RemoveRange(await context.DefaultUtilities.ToListAsync(cancellationToken));
+        context.DefaultUtilities.AddRange(lines.Select(line => new DefaultUtility
+        {
+            Kind = line.Kind,
+            Label = string.IsNullOrWhiteSpace(line.Label) ? null : line.Label.Trim(),
+            MonthlyCost = line.MonthlyCost,
+        }));
+
+        await context.SaveChangesAsync(cancellationToken);
+        return await ListDefaultUtilitiesAsync(cancellationToken);
+    }
+
     /// <summary>
     /// Returns the active scenario's weights and the routing service, with every weight at zero
     /// until they are set.
