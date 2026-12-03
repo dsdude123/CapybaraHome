@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using CapybaraHome.Application.Homes;
 
 namespace CapybaraHome.Tests;
@@ -10,6 +11,8 @@ public class RoutingClientTests
     { "features": [ { "geometry": { "type": "Point", "coordinates": [-122.33, 47.61] },
                       "properties": { "label": "400 Broad St, Seattle, WA" } } ] }
     """;
+
+    private const string Limited = """{ "error": "Rate Limit Exceeded" }""";
 
     private const string OneRoute = """
     { "routes": [ { "summary": { "distance": 12400.0, "duration": 1110.0 } } ] }
@@ -30,6 +33,35 @@ public class RoutingClientTests
             "https://api.heigit.org/pelias/v1/search?text=400%20Broad%20St",
             http.Requests[0].RequestUri!.AbsoluteUri);
         Assert.Equal("a-key", http.Requests[0].Headers.GetValues("Authorization").Single());
+    }
+
+    [Theory]
+    [InlineData("address", true)]
+    [InlineData("venue", true)]
+    [InlineData("street", true)]
+    [InlineData("locality", false)]
+    [InlineData("postalcode", false)]
+    public async Task What_the_geocoder_matched_says_whether_a_drive_can_be_measured_from_it(string layer, bool streetLevel)
+    {
+        await using var db = await TestDatabase.CreateAsync();
+        var (client, _) = await ClientAsync(db, $$"""
+            { "features": [ { "geometry": { "coordinates": [-122.2, 47.7] },
+                              "properties": { "label": "Bothell, WA, USA", "layer": "{{layer}}" } } ] }
+            """);
+
+        var placed = await client.PlaceAsync("1 Filbert Dr, Bothell");
+
+        Assert.Equal(layer, placed!.Layer);
+        Assert.Equal(streetLevel, placed.IsStreetLevel);
+    }
+
+    [Fact]
+    public async Task A_geocoder_that_does_not_say_what_it_matched_is_taken_at_its_word()
+    {
+        await using var db = await TestDatabase.CreateAsync();
+        var (client, _) = await ClientAsync(db, OnePlace);
+
+        Assert.True((await client.PlaceAsync("400 Broad St"))!.IsStreetLevel);
     }
 
     [Fact]
@@ -152,12 +184,99 @@ public class RoutingClientTests
     public async Task A_refusal_from_the_service_is_reported_with_its_status_and_body()
     {
         await using var db = await TestDatabase.CreateAsync();
-        var (client, _) = await ClientAsync(db, """{ "error": "quota exceeded" }""", HttpStatusCode.TooManyRequests);
+        var (client, _) = await ClientAsync(db, """{ "error": "Forbidden" }""", HttpStatusCode.Forbidden);
+
+        var thrown = await Assert.ThrowsAsync<RoutingException>(() => client.MeasureAsync(1d, 2d, 3d, 4d));
+
+        Assert.Contains("403", thrown.Message);
+        Assert.Contains("Forbidden", thrown.Message);
+    }
+
+    [Fact]
+    public async Task A_call_refused_for_coming_too_soon_is_made_again_a_minute_later()
+    {
+        await using var db = await TestDatabase.CreateAsync();
+        var (client, http) = await ClientAsync(db, Limited, HttpStatusCode.TooManyRequests);
+        http.Reply(OneRoute);
+        var started = db.Clock.GetUtcNow();
+
+        var drive = await db.WaitOutAsync(client.MeasureAsync(47.6d, -122.3d, 47.7d, -122.4d));
+
+        Assert.Equal(18.5d, drive!.Minutes);
+        Assert.Equal(2, http.Requests.Count);
+        Assert.Equal(http.Bodies[0], http.Bodies[1]);
+        Assert.Equal("a-key", http.Requests[1].Headers.GetValues("Authorization").Single());
+        Assert.InRange(db.Clock.GetUtcNow() - started, TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(65));
+    }
+
+    [Fact]
+    public async Task The_wait_the_service_asks_for_is_the_wait_taken()
+    {
+        await using var db = await TestDatabase.CreateAsync();
+        var (client, http) = await ClientAsync(
+            db, Limited, HttpStatusCode.TooManyRequests, new RetryConditionHeaderValue(TimeSpan.FromSeconds(5)));
+        http.Reply(OnePlace);
+        var started = db.Clock.GetUtcNow();
+
+        var placed = await db.WaitOutAsync(client.PlaceAsync("400 Broad St"));
+
+        Assert.Equal(47.61d, placed!.Latitude);
+        Assert.InRange(db.Clock.GetUtcNow() - started, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task A_wait_asked_for_as_a_time_is_waited_until_that_time()
+    {
+        await using var db = await TestDatabase.CreateAsync();
+        var until = db.Clock.GetUtcNow().AddSeconds(30);
+        var (client, http) = await ClientAsync(
+            db, Limited, HttpStatusCode.TooManyRequests, new RetryConditionHeaderValue(until));
+        http.Reply(OneRoute);
+
+        await db.WaitOutAsync(client.MeasureAsync(1d, 2d, 3d, 4d));
+
+        Assert.True(db.Clock.GetUtcNow() >= until);
+        Assert.Equal(2, http.Requests.Count);
+    }
+
+    [Fact]
+    public async Task A_time_already_past_is_tried_again_straight_away()
+    {
+        await using var db = await TestDatabase.CreateAsync();
+        var (client, http) = await ClientAsync(
+            db, Limited, HttpStatusCode.TooManyRequests, new RetryConditionHeaderValue(db.Clock.GetUtcNow().AddSeconds(-30)));
+        http.Reply(OneRoute);
+
+        Assert.NotNull(await client.MeasureAsync(1d, 2d, 3d, 4d));
+        Assert.Equal(2, http.Requests.Count);
+    }
+
+    [Fact]
+    public async Task A_wait_too_long_to_hold_a_page_for_is_reported_at_once()
+    {
+        await using var db = await TestDatabase.CreateAsync();
+        var (client, http) = await ClientAsync(
+            db, Limited, HttpStatusCode.TooManyRequests, new RetryConditionHeaderValue(TimeSpan.FromHours(1)));
 
         var thrown = await Assert.ThrowsAsync<RoutingException>(() => client.MeasureAsync(1d, 2d, 3d, 4d));
 
         Assert.Contains("429", thrown.Message);
-        Assert.Contains("quota exceeded", thrown.Message);
+        Assert.Contains("Rate Limit Exceeded", thrown.Message);
+        Assert.Single(http.Requests);
+    }
+
+    [Fact]
+    public async Task A_service_that_keeps_refusing_is_given_up_on_after_three_waits()
+    {
+        await using var db = await TestDatabase.CreateAsync();
+        var (client, http) = await ClientAsync(db, Limited, HttpStatusCode.TooManyRequests);
+
+        var thrown = await Assert.ThrowsAsync<RoutingException>(
+            () => db.WaitOutAsync(client.MeasureAsync(1d, 2d, 3d, 4d)));
+
+        Assert.Contains("429", thrown.Message);
+        Assert.Contains("Rate Limit Exceeded", thrown.Message);
+        Assert.Equal(4, http.Requests.Count);
     }
 
     [Fact]
@@ -188,7 +307,7 @@ public class RoutingClientTests
         await using var db = await TestDatabase.CreateAsync();
         var search = new HomeSearchService(db.Context, db.Clock);
         var http = new FakeHttp().Reply(OnePlace);
-        var client = new RoutingClient(http.Client(), search);
+        var client = new RoutingClient(http.Client(), search, db.Clock);
 
         await Assert.ThrowsAsync<RoutingException>(() => client.PlaceAsync("400 Broad St"));
         await Assert.ThrowsAsync<RoutingException>(() => client.MeasureAsync(1d, 2d, 3d, 4d));
@@ -203,7 +322,7 @@ public class RoutingClientTests
         await search.SaveSettingsAsync(new HomeSearchSettingsRequest(RoutingBaseUrl: "http://ors.local:8080/ors/"));
 
         var http = new FakeHttp().Reply(OnePlace);
-        var client = new RoutingClient(http.Client(), search);
+        var client = new RoutingClient(http.Client(), search, db.Clock);
 
         await client.PlaceAsync("400 Broad St");
 
@@ -226,7 +345,7 @@ public class RoutingClientTests
         await db.Context.SaveChangesAsync();
 
         var http = new FakeHttp().Reply(OnePlace).Reply(OneRoute);
-        var client = new RoutingClient(http.Client(), search);
+        var client = new RoutingClient(http.Client(), search, db.Clock);
 
         await client.PlaceAsync("400 Broad St");
         await client.MeasureAsync(47.6d, -122.3d, 47.7d, -122.4d);
@@ -240,13 +359,15 @@ public class RoutingClientTests
     private static async Task<(RoutingClient Client, FakeHttp Http)> ClientAsync(
         TestDatabase db,
         string payload,
-        HttpStatusCode status = HttpStatusCode.OK)
+        HttpStatusCode status = HttpStatusCode.OK,
+        RetryConditionHeaderValue? retryAfter = null)
     {
         var search = new HomeSearchService(db.Context, db.Clock);
         await search.SaveSettingsAsync(new HomeSearchSettingsRequest(
             RoutingBaseUrl: RoutingEndpoints.HostedBaseUrl, RoutingApiKey: "a-key"));
 
-        var http = new FakeHttp().Reply(payload, status);
-        return (new RoutingClient(http.Client(), search), http);
+        var http = new FakeHttp().Reply(payload, status, retryAfter);
+        return (new RoutingClient(http.Client(), search, db.Clock), http);
     }
+
 }

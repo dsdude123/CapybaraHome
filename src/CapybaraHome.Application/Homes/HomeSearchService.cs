@@ -387,11 +387,11 @@ public class HomeSearchService(ICapybaraHomeDbContext context, TimeProvider cloc
                 : null;
     }
 
-    /// <summary>Records where a destination is. Returns false when none has that id.</summary>
+    /// <summary>Records where a destination is, or forgets it when given no coordinates. Returns false when none has that id.</summary>
     public async Task<bool> PlaceDestinationAsync(
         int id,
-        double latitude,
-        double longitude,
+        double? latitude,
+        double? longitude,
         CancellationToken cancellationToken = default)
     {
         var destination = await context.SearchDestinations.SingleOrDefaultAsync(d => d.Id == id, cancellationToken);

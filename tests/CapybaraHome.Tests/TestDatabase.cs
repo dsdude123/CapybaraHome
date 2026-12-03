@@ -27,6 +27,19 @@ public sealed class TestDatabase : IAsyncDisposable
     /// <summary>The clock the services read, fixed unless a test moves it.</summary>
     public FakeTimeProvider Clock { get; }
 
+    /// <summary>Moves <see cref="Clock"/> on a second at a time until the call finishes, as the waits it takes would.</summary>
+    /// <param name="call">The call that waits on the clock.</param>
+    public async Task<T> WaitOutAsync<T>(Task<T> call)
+    {
+        for (var step = 0; !call.IsCompleted && step < 1000; step++)
+        {
+            Clock.Advance(TimeSpan.FromSeconds(1));
+            await Task.Delay(2);
+        }
+
+        return await call;
+    }
+
     /// <summary>
     /// A task service over this database. The close operations hang off a completion, so they are
     /// wired in here as well; <paramref name="webhooks"/> replaces the sender when a test is about

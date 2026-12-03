@@ -388,6 +388,28 @@ public class PropertyService(ICapybaraHomeDbContext context, TimeProvider clock)
     }
 
     /// <summary>
+    /// Records where a property is, or forgets it when given no coordinates, leaving its drive
+    /// times as they are. Returns false when none has that id.
+    /// </summary>
+    public async Task<bool> PlaceAsync(
+        int id,
+        double? latitude,
+        double? longitude,
+        CancellationToken cancellationToken = default)
+    {
+        var property = await context.Properties.SingleOrDefaultAsync(p => p.Id == id, cancellationToken);
+        if (property is null)
+        {
+            return false;
+        }
+
+        property.Latitude = latitude;
+        property.Longitude = longitude;
+        await context.SaveChangesAsync(cancellationToken);
+        return true;
+    }
+
+    /// <summary>
     /// Records the drive from a property to a destination, replacing the time held. Returns false
     /// when the property or the destination is not there.
     /// </summary>

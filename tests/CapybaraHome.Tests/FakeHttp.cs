@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
 
 namespace CapybaraHome.Tests;
@@ -6,7 +7,7 @@ namespace CapybaraHome.Tests;
 /// <summary>An <see cref="HttpClient"/> that answers from a queue of canned replies and records what it was asked.</summary>
 public sealed class FakeHttp
 {
-    private readonly Queue<(HttpStatusCode Status, string Body)> replies = new();
+    private readonly Queue<(HttpStatusCode Status, string Body, RetryConditionHeaderValue? RetryAfter)> replies = new();
     private readonly List<(string Match, HttpStatusCode Status, string Body)> routes = [];
 
     /// <summary>The requests the client has sent, in order.</summary>
@@ -19,9 +20,12 @@ public sealed class FakeHttp
     public string? LastAuthorization => Requests.LastOrDefault()?.Headers.Authorization?.ToString();
 
     /// <summary>Queues a reply. They are handed out in the order they were added, the last one repeating.</summary>
-    public FakeHttp Reply(string body, HttpStatusCode status = HttpStatusCode.OK)
+    /// <param name="body">The body of the reply.</param>
+    /// <param name="status">Its status.</param>
+    /// <param name="retryAfter">A Retry-After header to send with it, if any.</param>
+    public FakeHttp Reply(string body, HttpStatusCode status = HttpStatusCode.OK, RetryConditionHeaderValue? retryAfter = null)
     {
-        replies.Enqueue((status, body));
+        replies.Enqueue((status, body, retryAfter));
         return this;
     }
 
@@ -48,16 +52,16 @@ public sealed class FakeHttp
         /// Picks the answer: the matching route, then the queue, and failing both a refusal, so a
         /// request a test did not plan for is answered rather than throwing out of the handler.
         /// </summary>
-        private static (HttpStatusCode Status, string Body) Answer(FakeHttp owner, (string? Match, HttpStatusCode Status, string Body) route)
+        private static (HttpStatusCode Status, string Body, RetryConditionHeaderValue? RetryAfter) Answer(FakeHttp owner, (string? Match, HttpStatusCode Status, string Body) route)
         {
             if (route.Match is not null)
             {
-                return (route.Status, route.Body);
+                return (route.Status, route.Body, null);
             }
 
             if (owner.replies.Count == 0)
             {
-                return (HttpStatusCode.ServiceUnavailable, string.Empty);
+                return (HttpStatusCode.ServiceUnavailable, string.Empty, null);
             }
 
             return owner.replies.Count > 1 ? owner.replies.Dequeue() : owner.replies.Peek();
@@ -73,11 +77,13 @@ public sealed class FakeHttp
             var url = request.RequestUri?.ToString() ?? string.Empty;
             var route = owner.routes.FirstOrDefault(r => url.Contains(r.Match, StringComparison.OrdinalIgnoreCase));
 
-            var (status, body) = Answer(owner, route);
-            return new HttpResponseMessage(status)
+            var (status, body, retryAfter) = Answer(owner, route);
+            var response = new HttpResponseMessage(status)
             {
                 Content = new StringContent(body, Encoding.UTF8, "application/json"),
             };
+            response.Headers.RetryAfter = retryAfter;
+            return response;
         }
     }
 }

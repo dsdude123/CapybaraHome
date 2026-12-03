@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 
@@ -11,7 +12,21 @@ public class RoutingException(string message) : Exception(message);
 /// <param name="Label">The address as the service resolved it.</param>
 /// <param name="Latitude">Its latitude.</param>
 /// <param name="Longitude">Its longitude.</param>
-public record GeocodedPlace(string Label, double Latitude, double Longitude);
+/// <param name="Layer">
+/// What the geocoder matched: an address, a venue or a street, or something as broad as a town
+/// when it could not find the street. Null when the geocoder does not say.
+/// </param>
+public record GeocodedPlace(string Label, double Latitude, double Longitude, string? Layer = null)
+{
+    /// <summary>The matches precise enough to measure a drive from.</summary>
+    private static readonly string[] StreetLevel = ["address", "venue", "street"];
+
+    /// <summary>
+    /// Whether the geocoder found the address itself rather than falling back to the area around
+    /// it, whose middle is no place to measure a drive from.
+    /// </summary>
+    public bool IsStreetLevel => Layer is null || StreetLevel.Contains(Layer, StringComparer.OrdinalIgnoreCase);
+}
 
 /// <summary>How long a drive takes and how far it is.</summary>
 /// <param name="Minutes">The drive in minutes.</param>
@@ -23,12 +38,27 @@ public record MeasuredDrive(double Minutes, double Miles, IReadOnlyList<string> 
 /// Places addresses and measures drives through OpenRouteService. HeiGIT's hosted service and a
 /// self-hosted instance speak the same API under different paths, which <see cref="RoutingEndpoints"/>
 /// works out from the base address; the address and the key are read from the settings on every
-/// call, so no key is held in memory.
+/// call, so no key is held in memory. A call refused for coming too soon after the others is
+/// waited out and made again, so a run of calls such as Remeasure all finishes rather than
+/// failing part way through.
 /// </summary>
-public class RoutingClient(HttpClient http, HomeSearchService search)
+public class RoutingClient(HttpClient http, HomeSearchService search, TimeProvider clock)
 {
     /// <summary>Metres in a mile, which the service's distances are turned into.</summary>
     private const double MetresPerMile = 1609.344d;
+
+    /// <summary>How many times a call refused for coming too soon is made again before giving up.</summary>
+    private const int RateLimitRetries = 3;
+
+    /// <summary>
+    /// The wait before a refused call is made again when the service does not say how long. The
+    /// hosted service counts its per-minute limit over any sixty seconds, so a full minute is
+    /// always enough.
+    /// </summary>
+    private static readonly TimeSpan RateLimitWait = TimeSpan.FromMinutes(1);
+
+    /// <summary>The longest the service may ask for before the call is given up on rather than waited out.</summary>
+    private static readonly TimeSpan LongestRateLimitWait = TimeSpan.FromMinutes(2);
 
     /// <summary>Turns an address into coordinates, or returns null when the service found nothing.</summary>
     /// <param name="address">The address to look up.</param>
@@ -62,13 +92,12 @@ public class RoutingClient(HttpClient http, HomeSearchService search)
             throw new RoutingException("The geocoder answered without any coordinates.");
         }
 
-        var label = feature.TryGetProperty("properties", out var properties)
-            && properties.TryGetProperty("label", out var node)
-                ? node.GetString()
-                : null;
+        var hasProperties = feature.TryGetProperty("properties", out var properties);
+        var label = hasProperties && properties.TryGetProperty("label", out var node) ? node.GetString() : null;
+        var layer = hasProperties && properties.TryGetProperty("layer", out var layerNode) ? layerNode.GetString() : null;
 
         // GeoJSON orders a position longitude first, which is the opposite of how they are written.
-        return new GeocodedPlace(label ?? address, coordinates[1].GetDouble(), coordinates[0].GetDouble());
+        return new GeocodedPlace(label ?? address, coordinates[1].GetDouble(), coordinates[0].GetDouble(), layer);
     }
 
     /// <summary>Measures the drive between two points, or returns null when the service found no route.</summary>
@@ -213,49 +242,81 @@ public class RoutingClient(HttpClient http, HomeSearchService search)
         object? body,
         CancellationToken cancellationToken)
     {
-        using var request = new HttpRequestMessage(method, $"{baseUrl}/{path}");
-
-        // OpenRouteService takes the key as a bare Authorization value rather than as a scheme,
-        // and a self-hosted instance takes no key at all.
-        if (!string.IsNullOrWhiteSpace(key))
+        for (var attempt = 0; ; attempt++)
         {
-            request.Headers.TryAddWithoutValidation("Authorization", key);
-        }
+            using var request = new HttpRequestMessage(method, $"{baseUrl}/{path}");
 
-        if (body is not null)
-        {
-            request.Content = JsonContent.Create(body);
-        }
-
-        HttpResponseMessage response;
-        try
-        {
-            response = await http.SendAsync(request, cancellationToken);
-        }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
-        {
-            throw new RoutingException($"The routing service at {baseUrl} did not answer: {ex.Message}");
-        }
-
-        using (response)
-        {
-            var payload = await response.Content.ReadAsStringAsync(cancellationToken);
-
-            if (!response.IsSuccessStatusCode)
+            // OpenRouteService takes the key as a bare Authorization value rather than as a scheme,
+            // and a self-hosted instance takes no key at all.
+            if (!string.IsNullOrWhiteSpace(key))
             {
-                throw new RoutingException(
-                    $"The routing service answered {(int)response.StatusCode}: {Shorten(payload)}");
+                request.Headers.TryAddWithoutValidation("Authorization", key);
             }
 
+            if (body is not null)
+            {
+                request.Content = JsonContent.Create(body);
+            }
+
+            HttpResponseMessage response;
             try
             {
-                return JsonDocument.Parse(payload);
+                response = await http.SendAsync(request, cancellationToken);
             }
-            catch (JsonException ex)
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
             {
-                throw new RoutingException($"The routing service answered something that is not JSON: {ex.Message}");
+                throw new RoutingException($"The routing service at {baseUrl} did not answer: {ex.Message}");
+            }
+
+            using (response)
+            {
+                var payload = await response.Content.ReadAsStringAsync(cancellationToken);
+
+                if (response.StatusCode == HttpStatusCode.TooManyRequests
+                    && attempt < RateLimitRetries
+                    && WaitAsked(response) is { } wait)
+                {
+                    await Task.Delay(wait, clock, cancellationToken);
+                    continue;
+                }
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    throw new RoutingException(
+                        $"The routing service answered {(int)response.StatusCode}: {Shorten(payload)}");
+                }
+
+                try
+                {
+                    return JsonDocument.Parse(payload);
+                }
+                catch (JsonException ex)
+                {
+                    throw new RoutingException($"The routing service answered something that is not JSON: {ex.Message}");
+                }
             }
         }
+    }
+
+    /// <summary>
+    /// How long to wait before making a refused call again: what the service asked for, or a
+    /// minute when it did not say. Null when it asked for longer than is worth holding a page for.
+    /// </summary>
+    private TimeSpan? WaitAsked(HttpResponseMessage response)
+    {
+        var asked = response.Headers.RetryAfter switch
+        {
+            { Delta: { } delta } => delta,
+            { Date: { } date } => date - clock.GetUtcNow(),
+            _ => RateLimitWait,
+        };
+
+        if (asked > LongestRateLimitWait)
+        {
+            return null;
+        }
+
+        return asked < TimeSpan.Zero ? TimeSpan.Zero : asked;
     }
 
     // The message goes on a page, so a service that answers with a wall of HTML is cut short.
