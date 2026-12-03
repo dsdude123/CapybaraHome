@@ -135,6 +135,29 @@ namespace CapybaraHome.Infrastructure.Persistence.Migrations
                     b.ToTable("GroceryLists");
                 });
 
+            modelBuilder.Entity("CapybaraHome.Domain.Homes.DefaultUtility", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Label")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<double>("MonthlyCost")
+                        .HasColumnType("REAL");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("DefaultUtilities");
+                });
+
             modelBuilder.Entity("CapybaraHome.Domain.Homes.HomeSearchSettings", b =>
                 {
                     b.Property<int>("Id")

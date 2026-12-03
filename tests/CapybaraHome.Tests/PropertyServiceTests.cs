@@ -526,6 +526,7 @@ public class PropertyServiceTests
 
         Assert.Null(await service.AddPointAsync(property.Id + 1, PropertyPointKind.Pro, "Quiet"));
         await Assert.ThrowsAsync<ArgumentException>(() => service.AddPointAsync(property.Id, PropertyPointKind.Pro, "  "));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.AddPointAsync(property.Id, PropertyPointKind.Pro, null!));
         await Assert.ThrowsAsync<ArgumentException>(
             () => service.AddPointAsync(property.Id, PropertyPointKind.Con, new string('x', 1001)));
 

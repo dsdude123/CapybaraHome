@@ -54,6 +54,9 @@ public interface ICapybaraHomeDbContext
     /// <summary>Lines of the properties' utility breakdowns.</summary>
     DbSet<PropertyUtility> PropertyUtilities { get; }
 
+    /// <summary>The utility lines a new property starts with.</summary>
+    DbSet<DefaultUtility> DefaultUtilities { get; }
+
     /// <summary>What the properties offer.</summary>
     DbSet<PropertyAmenity> PropertyAmenities { get; }
 

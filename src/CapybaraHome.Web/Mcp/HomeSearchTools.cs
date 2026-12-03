@@ -48,7 +48,7 @@ public class HomeSearchTools
         return board.GetScoredAsync(id, cancellationToken);
     }
 
-    /// <summary>Adds a candidate property.</summary>
+    /// <summary>Adds a candidate property, which starts with the default utilities.</summary>
     /// <param name="properties">Property service.</param>
     /// <param name="logger">Writes the audit line for the call.</param>
     /// <param name="http">Names the caller the audit line is written against.</param>
@@ -64,7 +64,7 @@ public class HomeSearchTools
     /// <param name="amenities">What it offers, such as a gym or a pool.</param>
     /// <param name="cancellationToken">Cancels the work.</param>
     [McpServerTool(Name = "add_property")]
-    [Description("Add a candidate property to the home search.")]
+    [Description("Add a candidate property to the home search. It starts with the default utilities from the home search settings.")]
     public static async Task<PropertyView> AddPropertyAsync(
         PropertyService properties,
         ILogger<HomeSearchTools> logger,

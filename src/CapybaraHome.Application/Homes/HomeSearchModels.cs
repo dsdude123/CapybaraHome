@@ -172,7 +172,7 @@ public record PropertyPointInput(PropertyPointKind Kind, string Text);
 /// <param name="Internet">What internet the place provides.</param>
 /// <param name="ListingUrl">Web address of the listing it was found on, over http or https.</param>
 /// <param name="SquareFeet">How big the place is, in square feet.</param>
-/// <param name="Utilities">The utility breakdown.</param>
+/// <param name="Utilities">The utility breakdown; left out, the default utilities are copied in.</param>
 /// <param name="Amenities">What the place offers, in the order given.</param>
 /// <param name="Points">The pros and cons, in the order given.</param>
 public record CreatePropertyRequest(
