@@ -537,4 +537,27 @@ public class PropertyServiceTests
 
         Assert.Equal("Loud", Assert.Single((await service.GetAsync(property.Id))!.Points).Text);
     }
+
+    [Fact]
+    public async Task A_utility_of_no_known_kind_or_with_an_overlong_label_is_not_written()
+    {
+        await using var db = await TestDatabase.CreateAsync();
+        var service = new PropertyService(db.Context, db.Clock);
+        var property = await service.CreateAsync(new CreatePropertyRequest(
+            "Harbor Steps", Utilities: [new PropertyUtilityInput(UtilityKind.Gas, 30m)]));
+
+        await Assert.ThrowsAsync<ArgumentException>(() => service.UpdateAsync(
+            property.Id, new UpdatePropertyRequest(Utilities: [new PropertyUtilityInput((UtilityKind)99, 10m)])));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.UpdateAsync(
+            property.Id, new UpdatePropertyRequest(Utilities: [new PropertyUtilityInput(UtilityKind.Other, 10m, new string('x', 201))])));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.CreateAsync(new CreatePropertyRequest(
+            "Pike Place", Utilities: [new PropertyUtilityInput((UtilityKind)(-1), 10m)])));
+
+        var held = await service.GetAsync(property.Id);
+        Assert.Equal(UtilityKind.Gas, Assert.Single(held!.Utilities).Kind);
+
+        var longest = await service.UpdateAsync(
+            property.Id, new UpdatePropertyRequest(Utilities: [new PropertyUtilityInput(UtilityKind.Other, 10m, new string('x', 200))]));
+        Assert.Equal(200, Assert.Single(longest!.Utilities).Label!.Length);
+    }
 }

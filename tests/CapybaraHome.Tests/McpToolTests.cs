@@ -237,7 +237,22 @@ public class McpToolTests
         Assert.Equal("Maple Ct", renamed!.Name);
         Assert.Equal(2300m, renamed.Rent);
         Assert.Empty(renamed.Amenities);
-        Assert.Contains("name=Maple Ct rent=(unchanged) address=1 Maple Court", log.Single());
+        Assert.Contains("name=Maple Ct rent=(unchanged) address=1 Maple Court utilities=(unchanged)", log.Single());
+
+        log.Clear();
+        var billed = await HomeSearchTools.UpdatePropertyAsync(
+            properties, log, http, added.Id,
+            utilities: [new PropertyUtilityInput(UtilityKind.Water, 45m), new PropertyUtilityInput(UtilityKind.Other, 12m, "Pest control")]);
+        Assert.Equal([(UtilityKind.Other, "Pest control", 12m), (UtilityKind.Water, (string?)null, 45m)],
+            billed!.Utilities.Select(u => (u.Kind, u.Label, u.MonthlyCost)));
+        Assert.Equal("Maple Ct", billed.Name);
+        Assert.Contains("utilities=2", log.Single());
+
+        var untouched = await HomeSearchTools.UpdatePropertyAsync(properties, log, http, added.Id, rent: 2350m);
+        Assert.Equal(2, untouched!.Utilities.Count);
+
+        var cleared = await HomeSearchTools.UpdatePropertyAsync(properties, log, http, added.Id, utilities: []);
+        Assert.Empty(cleared!.Utilities);
 
         log.Clear();
         var priority = await HomeSearchTools.CreatePriorityAsync(search, log, http, "Air conditioning", points: 20m, penalty: 5m);

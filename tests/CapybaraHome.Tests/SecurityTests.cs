@@ -2,7 +2,9 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using CapybaraHome.Application.Homes;
 using CapybaraHome.Application.Users;
+using CapybaraHome.Domain.Homes;
 using CapybaraHome.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -101,6 +103,49 @@ public class SecurityTests
             line => line.Contains($"[MCP] list_categories user={AppFactory.SeededUsername}"));
     }
 
+    [Fact]
+    public async Task The_connector_replaces_a_propertys_utilities_with_kinds_written_as_names()
+    {
+        await using var app = await AppFactory.CreateAsync(stubSignIn: false);
+
+        string secret;
+        int propertyId;
+        using (var scope = app.Services.CreateScope())
+        {
+            var users = scope.ServiceProvider.GetRequiredService<UserService>();
+            var user = Assert.Single(await users.ListAsync());
+            var tokens = scope.ServiceProvider.GetRequiredService<ApiTokenService>();
+            secret = (await tokens.CreateAsync("Tests", user.Id)).Secret;
+            var properties = scope.ServiceProvider.GetRequiredService<PropertyService>();
+            propertyId = (await properties.CreateAsync(new CreatePropertyRequest("Maple Court", Utilities: []))).Id;
+        }
+
+        var client = app.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", secret);
+        client.DefaultRequestHeaders.Accept.ParseAdd("application/json, text/event-stream");
+
+        var session = await InitializeAsync(client);
+        var answer = await CallToolAsync(client, session, "update_property", new
+        {
+            id = propertyId,
+            utilities = new object[]
+            {
+                new { kind = "Electricity", monthlyCost = 80.5 },
+                new { kind = "Other", monthlyCost = 12, label = "Pest control" },
+            },
+        });
+
+        Assert.DoesNotContain("\"isError\":true", answer);
+        using (var scope = app.Services.CreateScope())
+        {
+            var properties = scope.ServiceProvider.GetRequiredService<PropertyService>();
+            var held = await properties.GetAsync(propertyId);
+            Assert.Equal(
+                [(UtilityKind.Electricity, (string?)null, 80.5m), (UtilityKind.Other, "Pest control", 12m)],
+                held!.Utilities.Select(u => (u.Kind, u.Label, u.MonthlyCost)));
+        }
+    }
+
     private static async Task<string?> InitializeAsync(HttpClient client)
     {
         var request = new
@@ -137,14 +182,14 @@ public class SecurityTests
         return session;
     }
 
-    private static async Task<string> CallToolAsync(HttpClient client, string? session, string tool)
+    private static async Task<string> CallToolAsync(HttpClient client, string? session, string tool, object? arguments = null)
     {
         var request = new
         {
             jsonrpc = "2.0",
             id = 2,
             method = "tools/call",
-            @params = new { name = tool, arguments = new { } },
+            @params = new { name = tool, arguments = arguments ?? new { } },
         };
 
         using var message = new HttpRequestMessage(HttpMethod.Post, "/mcp")
