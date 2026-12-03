@@ -496,8 +496,12 @@ public class PropertyService(ICapybaraHomeDbContext context, TimeProvider clock)
         lines
             .Select(line => new PropertyUtility
             {
-                Kind = line.Kind,
-                Label = Blank(line.Label),
+                Kind = Enum.IsDefined(line.Kind)
+                    ? line.Kind
+                    : throw new ArgumentException($"{line.Kind} is not a kind of utility.", nameof(lines)),
+                Label = Blank(line.Label) is { Length: > 200 }
+                    ? throw new ArgumentException("A utility's label can be at most 200 characters.", nameof(lines))
+                    : Blank(line.Label),
                 MonthlyCost = line.MonthlyCost,
             })
             .ToList();

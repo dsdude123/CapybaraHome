@@ -136,9 +136,10 @@ public class HomeSearchTools
     /// <param name="listingUrl">Web address of the listing, over http or https; an empty string clears it.</param>
     /// <param name="squareFeet">How big the place is, in square feet.</param>
     /// <param name="amenities">The whole list of amenities, replacing the one held.</param>
+    /// <param name="utilities">The whole utility breakdown, replacing the one held; an empty list clears it.</param>
     /// <param name="cancellationToken">Cancels the work.</param>
     [McpServerTool(Name = "update_property")]
-    [Description("Change a property in the home search. Fields left out keep their current value; amenities, when given, replace the whole list. Pros and cons are changed with add_property_point, update_property_point and remove_property_point, and priorities with set_property_priority.")]
+    [Description("Change a property in the home search. Fields left out keep their current value; amenities and utilities, when given, replace the whole list. Each utility is a kind (Electricity, Gas, Water, Sewer, Trash, Internet or Other), a monthly cost, and a label that names an Other line. Pros and cons are changed with add_property_point, update_property_point and remove_property_point, and priorities with set_property_priority.")]
     public static Task<PropertyView?> UpdatePropertyAsync(
         PropertyService properties,
         ILogger<HomeSearchTools> logger,
@@ -155,10 +156,12 @@ public class HomeSearchTools
         string? listingUrl = null,
         int? squareFeet = null,
         string[]? amenities = null,
+        PropertyUtilityInput[]? utilities = null,
         CancellationToken cancellationToken = default)
     {
-        logger.LogInformation("[MCP] update_property user={User} propertyId={PropertyId} name={Name} rent={Rent} address={Address}",
-            http.CurrentUser(), id, name ?? "(unchanged)", rent?.ToString() ?? "(unchanged)", address ?? "(unchanged)");
+        logger.LogInformation("[MCP] update_property user={User} propertyId={PropertyId} name={Name} rent={Rent} address={Address} utilities={Utilities}",
+            http.CurrentUser(), id, name ?? "(unchanged)", rent?.ToString() ?? "(unchanged)", address ?? "(unchanged)",
+            utilities?.Length.ToString() ?? "(unchanged)");
         return properties.UpdateAsync(
             id,
             new UpdatePropertyRequest(
@@ -172,6 +175,7 @@ public class HomeSearchTools
                 Internet: internet,
                 ListingUrl: listingUrl,
                 SquareFeet: squareFeet,
+                Utilities: utilities,
                 Amenities: amenities),
             cancellationToken);
     }
