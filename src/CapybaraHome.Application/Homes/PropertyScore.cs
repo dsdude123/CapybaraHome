@@ -52,4 +52,20 @@ public record PropertyScore(
     /// <summary>Every component added up.</summary>
     public decimal Total =>
         MonthlyFees + Deposit + Driving + Size + DriveTimes + Amenities + Pros + Cons + Priorities;
+
+    /// <summary>
+    /// How much less a month costs than at the current home, the fees and the driving together, or
+    /// null when there is no current home to compare with. Driving whose difference is not known
+    /// is left out, which <see cref="SavingsLeaveOutDriving"/> says.
+    /// </summary>
+    public decimal? MonthlySavings => MonthlyDifference is { } fees ? fees + (DrivingDifference ?? 0m) : null;
+
+    /// <summary>The monthly savings over a year; negative when the property costs more.</summary>
+    public decimal? SavingsOver12Months => MonthlySavings * 12m;
+
+    /// <summary>The monthly savings over two years; negative when the property costs more.</summary>
+    public decimal? SavingsOver24Months => MonthlySavings * 24m;
+
+    /// <summary>Whether the savings count the fees alone because a distance is missing at either end.</summary>
+    public bool SavingsLeaveOutDriving => MonthlyDifference is not null && DrivingDifference is null;
 }

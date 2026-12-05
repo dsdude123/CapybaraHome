@@ -151,6 +151,36 @@ else
         }
     </section>
 
+    @if (!property.IsCurrent)
+    {
+        <section class="card stack">
+            <h2 class="card-title">Savings against where I live now</h2>
+            @if (score.MonthlySavings is null)
+            {
+                <p class="muted">No home is marked as the one you live in, so there is nothing to save against.</p>
+            }
+            else
+            {
+                <table>
+                    <tbody>
+                        <tr><td>Fees a month</td><td>@Savings(score.MonthlyDifference)</td></tr>
+                        <tr><td>Driving a month</td><td>@Savings(score.DrivingDifference)</td></tr>
+                        <tr><td><strong>A month in all</strong></td><td><strong>@Savings(score.MonthlySavings)</strong></td></tr>
+                        <tr><td><strong>Over 12 months</strong></td><td><strong>@Savings(score.SavingsOver12Months)</strong></td></tr>
+                        <tr><td><strong>Over 24 months</strong></td><td><strong>@Savings(score.SavingsOver24Months)</strong></td></tr>
+                    </tbody>
+                </table>
+                @if (score.SavingsLeaveOutDriving)
+                {
+                    <p class="muted">
+                        The driving is left out, as a distance is missing here or at your current home.
+                    </p>
+                }
+                <p class="muted">The deposit is paid once and usually returned, so it is not counted.</p>
+            }
+        </section>
+    }
+
     <section class="card stack">
         <h2 class="card-title">What it costs</h2>
         <table>
@@ -815,6 +845,11 @@ else
         value is null
             ? "\u2014"
             : (value < 0 ? "\u2212$" : "$") + Math.Abs(value.Value).ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string Savings(decimal? value) =>
+        value is null
+            ? "\u2014"
+            : Money(Math.Abs(value.Value)) + (value < 0 ? " more" : " saved");
 
     private static string Cents(decimal value) =>
         (value < 0 ? "\u2212$" : "$") + Math.Abs(value).ToString("N2", System.Globalization.CultureInfo.InvariantCulture);
