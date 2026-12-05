@@ -1423,6 +1423,66 @@ public class HomeSearchPagesTests
     }
 
     [Fact]
+    public async Task The_list_and_the_property_page_show_the_savings_over_12_and_24_months()
+    {
+        await using var app = await AppFactory.CreateAsync();
+        var client = Client(app);
+
+        var current = await CreateAsync(app, new CreatePropertyRequest("Now", Rent: 2000m, IsCurrent: true));
+        var cheaper = await CreateAsync(app, new CreatePropertyRequest("Cheaper", Rent: 1900m));
+        var dearer = await CreateAsync(app, new CreatePropertyRequest("Dearer", Rent: 2250m));
+        var work = await DestinationAsync(app, "Work", trips: 3);
+        await VehicleAsync(app, "The hatchback", 30d, 4.50m);
+
+        await PostAsync(client, $"/homes/{current.Id}", "property-drives",
+            new() { [$"drive-{work.Id}"] = "40", [$"miles-{work.Id}"] = "20" });
+        await PostAsync(client, $"/homes/{cheaper.Id}", "property-drives",
+            new() { [$"drive-{work.Id}"] = "20", [$"miles-{work.Id}"] = "10" });
+
+        // $100 of rent and $39 of driving a month: $1,668 a year, $3,336 over two. The dearer one
+        // has no distance, so its savings are the rent alone and say so.
+        var list = WebUtility.HtmlDecode(await client.GetStringAsync("/homes"));
+
+        Assert.Contains("Over 12 months", list);
+        Assert.Contains("$1,668 saved", list);
+        Assert.Contains("$3,336 saved", list);
+        Assert.Contains("$3,000 more", list);
+        Assert.Contains("$6,000 more", list);
+        Assert.Contains("The savings leave out the driving", list);
+
+        var page = WebUtility.HtmlDecode(await client.GetStringAsync($"/homes/{cheaper.Id}"));
+
+        Assert.Contains("Savings against where I live now", page);
+        Assert.Contains("$139 saved", page);
+        Assert.Contains("$1,668 saved", page);
+        Assert.Contains("$3,336 saved", page);
+        Assert.DoesNotContain("The driving is left out", page);
+
+        var dearerPage = WebUtility.HtmlDecode(await client.GetStringAsync($"/homes/{dearer.Id}"));
+
+        Assert.Contains("$6,000 more", dearerPage);
+        Assert.Contains("The driving is left out", dearerPage);
+
+        Assert.DoesNotContain(
+            "Savings against where I live now",
+            WebUtility.HtmlDecode(await client.GetStringAsync($"/homes/{current.Id}")));
+    }
+
+    [Fact]
+    public async Task The_property_page_says_there_is_nothing_to_save_against_without_a_current_home()
+    {
+        await using var app = await AppFactory.CreateAsync();
+        var client = Client(app);
+
+        var alone = await CreateAsync(app, new CreatePropertyRequest("Alone", Rent: 1900m));
+
+        var page = WebUtility.HtmlDecode(await client.GetStringAsync($"/homes/{alone.Id}"));
+
+        Assert.Contains("there is nothing to save against", page);
+        Assert.DoesNotContain("Over 12 months", await client.GetStringAsync("/homes"));
+    }
+
+    [Fact]
     public async Task The_score_carries_a_line_for_what_a_month_of_driving_costs()
     {
         await using var app = await AppFactory.CreateAsync();

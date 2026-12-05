@@ -142,18 +142,28 @@ else
                         {
                             <span><span class="muted">Driving a month</span> @Money(scored.Driving.MonthlyCost)</span>
                         }
+                        @if (scored.Score.MonthlySavings is not null)
+                        {
+                            <span><span class="muted">Over 12 months</span> @Savings(scored.Score.SavingsOver12Months)</span>
+                            <span><span class="muted">Over 24 months</span> @Savings(scored.Score.SavingsOver24Months)</span>
+                        }
                         <span>
                             <span class="muted">Priorities</span>
                             @scored.Property.Priorities.Count(p => p.Meets == true) of @board.Priorities.Count
                         </span>
                     </div>
+                    @if (scored.Score.SavingsLeaveOutDriving)
+                    {
+                        <p class="task-meta">The savings leave out the driving, as a distance is missing here or at your current home.</p>
+                    }
                 </li>
             }
         </ul>
 
         <p class="muted">
             A candidate's score is the difference from your current home in fees, size and drive times,
-            plus what its amenities, pros, cons and priorities are worth.
+            plus what its amenities, pros, cons and priorities are worth. The savings over 12 and 24
+            months are its fees and driving a month against your current home's.
         </p>
     }
 }
@@ -219,6 +229,11 @@ else
         value is null
             ? "\u2014"
             : (value < 0 ? "\u2212$" : "$") + Math.Abs(value.Value).ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string Savings(decimal? value) =>
+        value is null
+            ? "\u2014"
+            : Money(Math.Abs(value.Value)) + (value < 0 ? " more" : " saved");
 
     private static string Cents(decimal? value) =>
         value is null

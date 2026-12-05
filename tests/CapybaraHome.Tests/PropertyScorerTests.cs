@@ -329,6 +329,77 @@ public class PropertyScorerTests
         Assert.Equal(0m, score.Driving);
     }
 
+    [Fact]
+    public void The_savings_add_the_driving_to_the_fees_over_12_and_24_months()
+    {
+        var destinations = new List<SearchDestinationView>
+        {
+            new(1, "Work", null, 1m, 5, 0m, null, null, 0),
+        };
+
+        var cars = new List<VehicleView> { new(1, "Civic", 30d, 4.50m, 0) };
+
+        // $100 a month cheaper in rent and $130 a month cheaper to drive from.
+        var current = Driven(Property(1, "Now", rent: 2000m), 1, 30d);
+        var candidate = Driven(Property(2, "There", rent: 1900m), 1, 10d);
+
+        var score = PropertyScorer.Score(candidate, current, destinations, Weights, cars, []);
+
+        Assert.Equal(230m, score.MonthlySavings!.Value, 0);
+        Assert.Equal(2760m, score.SavingsOver12Months!.Value, 0);
+        Assert.Equal(5520m, score.SavingsOver24Months!.Value, 0);
+        Assert.False(score.SavingsLeaveOutDriving);
+    }
+
+    [Fact]
+    public void A_dearer_property_saves_a_negative_amount()
+    {
+        var current = Property(1, "Now", rent: 2000m);
+        var dearer = Property(2, "Dearer", rent: 2250m);
+
+        var score = PropertyScorer.Score(dearer, current, [], Weights);
+
+        Assert.Equal(-250m, score.MonthlySavings);
+        Assert.Equal(-3000m, score.SavingsOver12Months);
+        Assert.Equal(-6000m, score.SavingsOver24Months);
+    }
+
+    [Fact]
+    public void The_savings_count_the_fees_alone_when_a_distance_is_missing()
+    {
+        var destinations = new List<SearchDestinationView>
+        {
+            new(1, "Work", null, 1m, 5, 0m, null, null, 0),
+        };
+
+        var current = Driven(Property(1, "Now", rent: 2000m), 1, 30d);
+        var candidate = Property(2, "There", rent: 1900m, drives: [(1, 20d)]);
+
+        var score = PropertyScorer.Score(
+            candidate, current, destinations, Weights, [new VehicleView(1, "Civic", 30d, 4.50m, 0)], []);
+
+        Assert.Equal(100m, score.MonthlySavings);
+        Assert.Equal(1200m, score.SavingsOver12Months);
+        Assert.True(score.SavingsLeaveOutDriving);
+    }
+
+    [Fact]
+    public void There_are_no_savings_without_a_current_home_or_against_itself()
+    {
+        var current = Property(1, "Now", rent: 2000m);
+
+        var alone = PropertyScorer.Score(Property(2, "There", rent: 1900m), null, [], Weights);
+        var itself = PropertyScorer.Score(current, current, [], Weights);
+
+        foreach (var score in new[] { alone, itself })
+        {
+            Assert.Null(score.MonthlySavings);
+            Assert.Null(score.SavingsOver12Months);
+            Assert.Null(score.SavingsOver24Months);
+            Assert.False(score.SavingsLeaveOutDriving);
+        }
+    }
+
     // The driving cost is worked out from the distances, so a drive for it carries miles.
     private static PropertyView Driven(
         PropertyView property, int destinationId, double miles, IReadOnlyList<string>? tolled = null) =>
