@@ -1,3 +1,4 @@
+using System.Net;
 using CapybaraHome.Application.Homes;
 using CapybaraHome.Domain.Homes;
 
@@ -11,6 +12,11 @@ public class DriveTimeMeasurerTests
     """;
 
     private const string NoPlace = """{ "features": [] }""";
+
+    private const string TownOnly = """
+    { "features": [ { "geometry": { "coordinates": [-122.205088, 47.787813] },
+                      "properties": { "label": "Bothell, WA, USA", "layer": "locality" } } ] }
+    """;
 
     private const string OneRoute = """
     { "routes": [ { "summary": { "distance": 12400.0, "duration": 1110.0 } } ] }
@@ -171,7 +177,7 @@ public class DriveTimeMeasurerTests
         var http = new FakeHttp()
             .Reply(OnePlace)
             .Reply(OnePlace)
-            .Reply("""{ "error": "quota exceeded" }""", System.Net.HttpStatusCode.TooManyRequests);
+            .Reply("""{ "error": "upstream down" }""", System.Net.HttpStatusCode.BadGateway);
 
         var (measurer, properties, search) = Services(db, http);
         var property = await properties.CreateAsync(new CreatePropertyRequest("Candidate", Address: "1221 1st Ave"));
@@ -181,7 +187,7 @@ public class DriveTimeMeasurerTests
 
         Assert.Equal(0, outcome!.Measured);
         Assert.Contains("Work: ", outcome.Problems.Single());
-        Assert.Contains("429", outcome.Problems.Single());
+        Assert.Contains("502", outcome.Problems.Single());
     }
 
     [Fact]
@@ -190,7 +196,7 @@ public class DriveTimeMeasurerTests
         await using var db = await TestDatabase.CreateAsync();
         var search = new HomeSearchService(db.Context, db.Clock);
         var properties = new PropertyService(db.Context, db.Clock);
-        var routing = new RoutingClient(new FakeHttp().Reply(OnePlace).Client(), search);
+        var routing = new RoutingClient(new FakeHttp().Reply(OnePlace).Client(), search, db.Clock);
         var measurer = new DriveTimeMeasurer(properties, search, routing);
 
         var property = await properties.CreateAsync(new CreatePropertyRequest("Candidate", Address: "1221 1st Ave"));
@@ -236,7 +242,7 @@ public class DriveTimeMeasurerTests
     public async Task A_sweep_measures_the_drives_from_every_property()
     {
         await using var db = await TestDatabase.CreateAsync();
-        var http = new FakeHttp().Reply(OneRoute);
+        var http = new FakeHttp().ReplyTo("search", OnePlace).Reply(OneRoute);
         var (measurer, properties, search) = Services(db, http);
 
         var first = await properties.CreateAsync(new CreatePropertyRequest("Here", Address: "1221 1st Ave"));
@@ -256,13 +262,45 @@ public class DriveTimeMeasurerTests
 
         Assert.Equal(18.5d, (await properties.GetAsync(first.Id))!.DriveTimes.Single().Minutes);
         Assert.Equal(18.5d, (await properties.GetAsync(second.Id))!.DriveTimes.Single().Minutes);
+
+        // The sweep places every address again rather than trusting the pins it was given.
+        Assert.Equal(47.61d, (await properties.GetAsync(first.Id))!.Latitude);
+        Assert.Equal(47.61d, (await search.ListDestinationsAsync()).Single().Latitude);
+    }
+
+    [Fact]
+    public async Task A_sweep_that_runs_into_the_rate_limit_waits_and_finishes_every_drive()
+    {
+        await using var db = await TestDatabase.CreateAsync();
+        var http = new FakeHttp()
+            .ReplyTo("search", OnePlace)
+            .Reply(OneRoute)
+            .Reply("""{ "error": "Rate Limit Exceeded" }""", HttpStatusCode.TooManyRequests)
+            .Reply(OneRoute);
+        var (measurer, properties, search) = Services(db, http);
+
+        var first = await properties.CreateAsync(new CreatePropertyRequest("Here", Address: "1221 1st Ave"));
+        await properties.UpdateAsync(first.Id, new UpdatePropertyRequest(Latitude: 47.6d, Longitude: -122.3d));
+
+        var second = await properties.CreateAsync(new CreatePropertyRequest("Meridian Shoreline", Address: "500 Pine St"));
+        await properties.UpdateAsync(second.Id, new UpdatePropertyRequest(Latitude: 47.5d, Longitude: -122.2d));
+
+        var destination = await search.CreateDestinationAsync(new SearchDestinationRequest("Work", "400 Broad St"));
+        await search.PlaceDestinationAsync(destination.Id, 47.7d, -122.4d);
+
+        var sweep = await db.WaitOutAsync(measurer.MeasureAllAsync());
+
+        Assert.Empty(sweep.Problems);
+        Assert.Equal(2, sweep.Measured);
+        Assert.Equal(3, http.Requests.Count(r => r.RequestUri!.AbsolutePath.Contains("directions")));
+        Assert.Equal(18.5d, (await properties.GetAsync(second.Id))!.DriveTimes.Single().Minutes);
     }
 
     [Fact]
     public async Task A_sweep_names_the_property_it_could_not_measure_and_carries_on()
     {
         await using var db = await TestDatabase.CreateAsync();
-        var http = new FakeHttp().Reply(OneRoute);
+        var http = new FakeHttp().ReplyTo("search", OnePlace).Reply(OneRoute);
         var (measurer, properties, search) = Services(db, http);
 
         await properties.CreateAsync(new CreatePropertyRequest("Nowhere"));
@@ -299,7 +337,7 @@ public class DriveTimeMeasurerTests
     public async Task A_sweep_with_no_properties_says_so()
     {
         await using var db = await TestDatabase.CreateAsync();
-        var (measurer, _, search) = Services(db, new FakeHttp().Reply(OneRoute));
+        var (measurer, _, search) = Services(db, new FakeHttp().ReplyTo("search", OnePlace).Reply(OneRoute));
 
         await search.CreateDestinationAsync(new SearchDestinationRequest("Work", "400 Broad St"));
 
@@ -315,7 +353,7 @@ public class DriveTimeMeasurerTests
         await using var db = await TestDatabase.CreateAsync();
         var search = new HomeSearchService(db.Context, db.Clock);
         var properties = new PropertyService(db.Context, db.Clock);
-        var routing = new RoutingClient(new FakeHttp().Reply(OnePlace).Client(), search);
+        var routing = new RoutingClient(new FakeHttp().Reply(OnePlace).Client(), search, db.Clock);
         var measurer = new DriveTimeMeasurer(properties, search, routing);
 
         await properties.CreateAsync(new CreatePropertyRequest("Here", Address: "1221 1st Ave"));
@@ -339,8 +377,131 @@ public class DriveTimeMeasurerTests
         var sweep = await measurer.MeasureAllAsync();
 
         Assert.Equal(0, sweep.Measured);
-        Assert.Equal(2, sweep.Problems.Count);
+        Assert.Equal(3, sweep.Problems.Count);
+        Assert.Single(sweep.Problems, problem => problem.Contains("Work's address", StringComparison.Ordinal));
         Assert.Contains(sweep.Problems, problem => problem.StartsWith("Here", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_property_the_geocoder_only_matched_to_its_town_keeps_the_times_it_had()
+    {
+        await using var db = await TestDatabase.CreateAsync();
+        var http = new FakeHttp()
+            .ReplyTo("Filbert", TownOnly)
+            .ReplyTo("search", OnePlace)
+            .Reply(OneRoute);
+        var (measurer, properties, search) = Services(db, http);
+
+        var property = await properties.CreateAsync(new CreatePropertyRequest("Bothell Filbert Dr", Address: "1 Filbert Dr"));
+        await properties.UpdateAsync(property.Id, new UpdatePropertyRequest(Latitude: 47.787813d, Longitude: -122.205088d));
+        var destination = await search.CreateDestinationAsync(new SearchDestinationRequest("Parents", "17518 Brook Blvd"));
+        await properties.SetDriveTimeAsync(property.Id, destination.Id, 6d, null, DriveTimeSource.Manual);
+
+        var sweep = await measurer.MeasureAllAsync();
+
+        Assert.Equal(0, sweep.Measured);
+        var problem = Assert.Single(sweep.Problems);
+        Assert.StartsWith("Bothell Filbert Dr: ", problem);
+        Assert.Contains("only matched the locality \"Bothell, WA, USA\"", problem);
+        Assert.Contains("kept", problem);
+
+        var held = (await properties.GetAsync(property.Id))!;
+        Assert.Null(held.Latitude);
+        Assert.Equal(6d, held.DriveTimes.Single().Minutes);
+        Assert.Equal(DriveTimeSource.Manual, held.DriveTimes.Single().Source);
+        Assert.DoesNotContain(http.Requests, r => r.RequestUri!.AbsolutePath.Contains("directions"));
+    }
+
+    [Fact]
+    public async Task A_destination_the_geocoder_only_matched_to_its_town_is_reported_once_and_its_times_kept()
+    {
+        await using var db = await TestDatabase.CreateAsync();
+        var http = new FakeHttp()
+            .ReplyTo("Brook", TownOnly)
+            .ReplyTo("search", OnePlace)
+            .Reply(OneRoute);
+        var (measurer, properties, search) = Services(db, http);
+
+        var first = await properties.CreateAsync(new CreatePropertyRequest("Here", Address: "1221 1st Ave"));
+        await properties.CreateAsync(new CreatePropertyRequest("There", Address: "500 Pine St"));
+        var parents = await search.CreateDestinationAsync(new SearchDestinationRequest("Parents", "17518 Brook Blvd"));
+        await search.PlaceDestinationAsync(parents.Id, 47.787813d, -122.205088d);
+        await search.CreateDestinationAsync(new SearchDestinationRequest("Work", "400 Broad St"));
+        await properties.SetDriveTimeAsync(first.Id, parents.Id, 6d, null, DriveTimeSource.Manual);
+
+        var sweep = await measurer.MeasureAllAsync();
+
+        Assert.Equal(2, sweep.Measured);
+        Assert.Contains("Parents's address", Assert.Single(sweep.Problems));
+        Assert.Null((await search.ListDestinationsAsync()).Single(d => d.Id == parents.Id).Latitude);
+        Assert.Equal(6d, (await properties.GetAsync(first.Id))!.DriveTimes.Single(d => d.DestinationId == parents.Id).Minutes);
+    }
+
+    [Fact]
+    public async Task Measuring_one_property_does_not_pin_a_destination_matched_only_to_its_town()
+    {
+        await using var db = await TestDatabase.CreateAsync();
+        var http = new FakeHttp()
+            .ReplyTo("Brook", TownOnly)
+            .ReplyTo("search", OnePlace)
+            .Reply(OneRoute);
+        var (measurer, properties, search) = Services(db, http);
+
+        var property = await properties.CreateAsync(new CreatePropertyRequest("Candidate", Address: "1221 1st Ave"));
+        await search.CreateDestinationAsync(new SearchDestinationRequest("Parents", "17518 Brook Blvd"));
+
+        var outcome = await measurer.MeasureAsync(property.Id);
+
+        Assert.Equal(0, outcome!.Measured);
+        Assert.Contains("only matched the locality", outcome.Problems.Single());
+        Assert.Null((await search.ListDestinationsAsync()).Single().Latitude);
+    }
+
+    [Fact]
+    public async Task A_drive_measured_as_no_time_keeps_the_time_it_had()
+    {
+        await using var db = await TestDatabase.CreateAsync();
+        var http = new FakeHttp().ReplyTo("search", OnePlace).Reply(NoTimeRoute);
+        var (measurer, properties, search) = Services(db, http);
+
+        var property = await properties.CreateAsync(new CreatePropertyRequest("Candidate", Address: "1221 1st Ave"));
+        var destination = await search.CreateDestinationAsync(new SearchDestinationRequest("Parents", "17518 Brook Blvd"));
+        await properties.SetDriveTimeAsync(property.Id, destination.Id, 6d, null, DriveTimeSource.Manual);
+
+        var sweep = await measurer.MeasureAllAsync();
+
+        var problem = Assert.Single(sweep.Problems);
+        Assert.Contains("no time at all", problem);
+        Assert.DoesNotContain("same spot", problem);
+        Assert.Equal(6d, (await properties.GetAsync(property.Id))!.DriveTimes.Single().Minutes);
+    }
+
+    [Fact]
+    public async Task A_drive_that_keeps_being_refused_keeps_the_time_it_had()
+    {
+        await using var db = await TestDatabase.CreateAsync();
+        var http = new FakeHttp()
+            .ReplyTo("search", OnePlace)
+            .Reply("""{ "error": "Rate Limit Exceeded" }""", HttpStatusCode.TooManyRequests);
+        var (measurer, properties, search) = Services(db, http);
+
+        var property = await properties.CreateAsync(new CreatePropertyRequest("Meridian Shoreline", Address: "1221 1st Ave"));
+        var destination = await search.CreateDestinationAsync(new SearchDestinationRequest("Work", "400 Broad St"));
+        await properties.SetDriveTimeAsync(property.Id, destination.Id, 22.2d, 10d, DriveTimeSource.Measured);
+
+        var sweep = await db.WaitOutAsync(measurer.MeasureAllAsync());
+
+        Assert.Contains("Meridian Shoreline: Work: The routing service answered 429", Assert.Single(sweep.Problems));
+        Assert.Equal(22.2d, (await properties.GetAsync(property.Id))!.DriveTimes.Single().Minutes);
+    }
+
+    [Fact]
+    public async Task Placing_a_property_that_is_not_there_is_refused()
+    {
+        await using var db = await TestDatabase.CreateAsync();
+        var properties = new PropertyService(db.Context, db.Clock);
+
+        Assert.False(await properties.PlaceAsync(999, 1d, 2d));
     }
 
     private static (DriveTimeMeasurer Measurer, PropertyService Properties, HomeSearchService Search) Services(
@@ -352,7 +513,7 @@ public class DriveTimeMeasurerTests
             RoutingBaseUrl: "https://api.openrouteservice.org", RoutingApiKey: "a-key")).GetAwaiter().GetResult();
 
         var properties = new PropertyService(db.Context, db.Clock);
-        var routing = new RoutingClient(http.Client(), search);
+        var routing = new RoutingClient(http.Client(), search, db.Clock);
 
         return (new DriveTimeMeasurer(properties, search, routing), properties, search);
     }

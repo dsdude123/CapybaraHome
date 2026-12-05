@@ -58,7 +58,8 @@ else
         <p class="muted">
             Measured drives are worked out from the addresses held at the time, so changing a
             property's address, or a destination's in the scenario, drops the drives measured to
-            where it used to be. Remeasure them here, for every property at once.
+            where it used to be. Remeasure them here, for every property at once: every address is
+            looked up again, and a drive that cannot be measured keeps the time it had.
         </p>
         <form method="post" @formname="board-measure-all" @onsubmit="MeasureAllAsync">
             <AntiforgeryToken />
